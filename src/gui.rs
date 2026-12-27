@@ -2,7 +2,8 @@
 //! All heavy work runs on a worker thread so the window never freezes.
 
 use crate::analysis::Analysis;
-use crate::theme::{self, card, combo, field, field_color, row, segment};
+use crate::window::Shade;
+use crate::theme::{self, card, combo, field, field_color, row, segment, Theme};
 use crate::palette::{self, PRESETS};
 use crate::finish::{Artwork, Cache};
 use crate::looks::{self, LOOKS};
@@ -263,6 +264,7 @@ fn thumbnail(img: RgbaImage) -> RgbaImage {
 // ------------------------------------------------------------------ app
 
 struct App {
+    theme: Theme,
     jobs: Sender<Job>,
     replies: Receiver<Reply>,
     thumb_tx: Sender<Reply>,
@@ -364,12 +366,24 @@ fn swatch(ui: &mut egui::Ui, c: [u8; 3], size: f32) -> egui::Response {
     resp
 }
 
-/// Where the last opened photo is remembered between runs.
-fn memory_file() -> Option<PathBuf> {
+/// A small file that remembers something between runs: `last_photo.txt`, `theme.txt`.
+fn memory_file(name: &str) -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("AbstractStudio").join("last_photo.txt"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("AbstractStudio").join(name))
+}
+
+fn remember(name: &str, value: &str) {
+    if let Some(f) = memory_file(name) {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, value);
+    }
+}
+
+fn saved_theme() -> Theme {
+    let name = memory_file("theme.txt").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    Theme::ALL.iter().copied().find(|t| t.name().eq_ignore_ascii_case(name.trim())).unwrap_or(Theme::System)
 }
 
 /// `name.png`, or `name_2.png`, `name_3.png`... when that exists, so nothing is overwritten.
@@ -458,6 +472,7 @@ impl App {
             moving_split: false,
             undo: Vec::new(),
             redo: Vec::new(),
+            theme: saved_theme(),
         };
         if let Some(first) = first.or_else(|| app.gallery.first().cloned()) {
             app.open(first);
@@ -505,9 +520,8 @@ impl App {
                     self.asked.clear();
                     self.thumb_ask =
                         Some(spawn_thumbs(ctx.clone(), original, gen, self.thumb_live.clone(), self.thumb_tx.clone()));
-                    if let (Some(f), Some(p)) = (memory_file(), &self.current) {
-                        let _ = f.parent().map(std::fs::create_dir_all);
-                        let _ = std::fs::write(f, p.to_string_lossy().as_bytes());
+                    if let Some(p) = &self.current {
+                        remember("last_photo.txt", &p.to_string_lossy());
                     }
                 }
                 Reply::Preview { gen, img, shapes, secs } => {
@@ -763,7 +777,7 @@ impl App {
         let look = looks::find(self.look).unwrap();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Starting from").weak());
-            ui.label(egui::RichText::new(look.name).color(theme::PAPER));
+            ui.label(egui::RichText::new(look.name).color(theme::now().accent));
         });
         egui::ScrollArea::vertical().id_salt("adjust").auto_shrink([false, false]).show(ui, |ui| {
             for (i, name) in NAMES.iter().enumerate() {
@@ -1021,7 +1035,7 @@ impl App {
             }
         });
         if let Some(e) = &self.palette_error {
-            ui.colored_label(egui::Color32::from_rgb(230, 90, 90), e);
+            ui.colored_label(theme::now().error, e);
         }
         ui.horizontal(|ui| {
             if ui.button("Take from this photo").clicked() {
@@ -1185,6 +1199,17 @@ impl App {
                     ui.toggle_value(&mut self.compare, "Compare")
                         .on_hover_text("Drag the line between photo and artwork. Or hold Space to see the photo.");
                 });
+                ui.menu_button("Theme", |ui| {
+                    for &t in Theme::ALL {
+                        let r = ui.radio(self.theme == t, t.name());
+                        let r = if t.hint().is_empty() { r } else { r.on_hover_text(t.hint()) };
+                        if r.clicked() {
+                            self.theme = t;
+                            remember("theme.txt", t.name());
+                            ui.close_menu();
+                        }
+                    }
+                });
             });
         });
     }
@@ -1194,7 +1219,7 @@ impl App {
             if self.busy {
                 theme::working(ui);
             }
-            let color = if self.failed { theme::ERROR } else { theme::MUTED };
+            let color = if self.failed { theme::now().error } else { theme::now().muted };
             ui.add(egui::Label::new(egui::RichText::new(&self.status).color(color)).truncate());
             if let Some(p) = self.last_saved.clone() {
                 if ui.link("Show in folder").clicked() {
@@ -1207,7 +1232,7 @@ impl App {
                         (self.zoom, self.pan) = (1.0, egui::Vec2::ZERO);
                     }
                     let hint = if self.zoom == 1.0 { "Scroll to zoom".to_string() } else { format!("Zoom {:.1}x", self.zoom) };
-                    ui.label(egui::RichText::new(hint).color(theme::MUTED));
+                    ui.label(egui::RichText::new(hint).color(theme::now().muted));
                 }
             });
         });
@@ -1221,8 +1246,8 @@ impl App {
                 let mid = area.center();
                 let p = ui.painter();
                 let c = egui::Align2::CENTER_CENTER;
-                p.text(mid - egui::vec2(0.0, 44.0), c, "Drop a photo here", egui::FontId::proportional(24.0), theme::PAPER);
-                p.text(mid - egui::vec2(0.0, 14.0), c, "PNG, JPG, WebP or BMP", egui::FontId::proportional(14.0), theme::MUTED);
+                p.text(mid - egui::vec2(0.0, 44.0), c, "Drop a photo here", egui::FontId::proportional(24.0), theme::now().accent);
+                p.text(mid - egui::vec2(0.0, 14.0), c, "PNG, JPG, WebP or BMP", egui::FontId::proportional(14.0), theme::now().muted);
                 let r = egui::Rect::from_center_size(mid + egui::vec2(0.0, 26.0), egui::vec2(130.0, 32.0));
                 if ui.put(r, theme::primary("Open photo...")).clicked() {
                     self.pick_file();
@@ -1271,6 +1296,9 @@ impl App {
         let p = ui.painter().with_clip_rect(area);
         if self.settings.background == Background::Transparent && !photo_only {
             checkerboard(&p, rect.intersect(area));
+        } else {
+            // the window may be see-through, the picture never is
+            p.rect_filled(rect, 0.0, theme::now().solid);
         }
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         p.image(if photo_only { original.id() } else { art.id() }, rect, uv, egui::Color32::WHITE);
@@ -1281,14 +1309,14 @@ impl App {
             let half = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(self.split, 1.0));
             p.image(original.id(), left, half, egui::Color32::WHITE);
             let y = rect.intersect(area).y_range();
-            p.vline(x, y, egui::Stroke::new(4.0_f32, theme::INK));
-            p.vline(x, y, egui::Stroke::new(2.0_f32, theme::PAPER));
+            p.vline(x, y, egui::Stroke::new(4.0_f32, theme::now().on_accent));
+            p.vline(x, y, egui::Stroke::new(2.0_f32, theme::now().accent));
             let knob = egui::pos2(x, y.center());
-            p.circle(knob, 13.0, theme::PAPER, egui::Stroke::new(1.0_f32, theme::INK));
+            p.circle(knob, 13.0, theme::now().accent, egui::Stroke::new(1.0_f32, theme::now().on_accent));
             for s in [-1.0f32, 1.0] {
                 let tip = knob + egui::vec2(8.0 * s, 0.0);
                 let tri = vec![tip, tip + egui::vec2(-5.0 * s, -4.0), tip + egui::vec2(-5.0 * s, 4.0)];
-                p.add(egui::Shape::convex_polygon(tri, theme::INK, egui::Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(tri, theme::now().on_accent, egui::Stroke::NONE));
             }
             if resp.hover_pos().is_some_and(|m| near(m, x)) || self.moving_split && resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1320,7 +1348,12 @@ impl App {
         }
     }
 
-    fn ui(&mut self, ctx: &egui::Context) {
+    fn ui(&mut self, ctx: &egui::Context) -> Shade {
+        let colors = theme::Colors::of(self.theme, ctx.system_theme() != Some(egui::Theme::Light));
+        if colors != theme::now() {
+            theme::paint_with(ctx, colors);
+            ctx.request_repaint();
+        }
         // drag & drop an image onto the window
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if let Some(p) = dropped.into_iter().next() {
@@ -1329,13 +1362,13 @@ impl App {
         self.shortcuts(ctx);
         self.poll(ctx);
 
-        egui::TopBottomPanel::top("top").frame(theme::bar(theme::PANEL)).show(ctx, |ui| self.top_bar(ui));
-        egui::TopBottomPanel::bottom("status").frame(theme::bar(theme::PANEL)).show(ctx, |ui| self.status_bar(ui));
+        egui::TopBottomPanel::top("top").frame(theme::bar(theme::now().panel)).show(ctx, |ui| self.top_bar(ui));
+        egui::TopBottomPanel::bottom("status").frame(theme::bar(theme::now().panel)).show(ctx, |ui| self.status_bar(ui));
         egui::SidePanel::left("controls")
             .resizable(true)
             .default_width(384.0)
             .width_range(330.0..=620.0)
-            .frame(theme::bar(theme::PANEL))
+            .frame(theme::bar(theme::now().panel))
             .show(ctx, |ui| {
                 segment(ui, &mut self.tab, &[(Tab::Looks, "Looks"), (Tab::Adjust, "Adjust"), (Tab::Mix, "Mix")]);
                 ui.add_space(4.0);
@@ -1345,7 +1378,7 @@ impl App {
                     Tab::Mix => self.mix_tab(ui),
                 }
             });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::INK)).show(ctx, |ui| self.canvas(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::now().canvas)).show(ctx, |ui| self.canvas(ui));
         if self.export_open {
             self.export_window(ctx);
         }
@@ -1357,6 +1390,7 @@ impl App {
             }
             self.asked = wanted;
         }
+        self.theme.shade()
     }
 }
 
@@ -1379,7 +1413,7 @@ pub fn run(photo: Option<PathBuf>) -> Result<(), String> {
         let (w, h) = i.dimensions();
         (i.into_raw(), w, h)
     });
-    let last = photo.or_else(|| memory_file()
+    let last = photo.or_else(|| memory_file("last_photo.txt")
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map(PathBuf::from)
         .filter(|p| p.is_file()));
@@ -1400,6 +1434,7 @@ mod tests {
         ctx: egui::Context,
         app: App,
         time: f64,
+        width: f32,
     }
 
     impl Robot {
@@ -1409,7 +1444,7 @@ mod tests {
             let photo = RgbaImage::from_fn(300, 200, |x, y| image::Rgba([x as u8, y as u8, 120, 255]));
             app.original = Some(to_texture(&ctx, "original", &photo));
             app.orig_size = (300, 200);
-            let mut r = Robot { ctx, app, time: 0.0 };
+            let mut r = Robot { ctx, app, time: 0.0, width: 1400.0 };
             r.frame(vec![]);
             r.frame(vec![]);
             r
@@ -1417,13 +1452,15 @@ mod tests {
         fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
             self.time += 0.02;
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(self.width, 900.0))),
                 time: Some(self.time),
                 events,
                 ..Default::default()
             };
             let app = &mut self.app;
-            self.ctx.clone().run(input, |ctx| app.ui(ctx))
+            self.ctx.clone().run(input, |ctx| {
+                app.ui(ctx);
+            })
         }
         fn button(&mut self, p: Pos2, pressed: bool) {
             self.frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
@@ -1450,6 +1487,20 @@ mod tests {
         fn click_text(&mut self, s: &str) {
             let p = self.text(s);
             self.click(p);
+        }
+        /// Like click_text, but a painter gets the new textures.
+        fn click_text_into(&mut self, s: &str, painter: &mut crate::soft::Painter) {
+            let first = self.frame(vec![]);
+            painter.set_textures(&first.textures_delta);
+            let p = self.text(s);
+            self.time += 1.0;
+            for events in [vec![Event::PointerMoved(p)], self.press(p, true), self.press(p, false), vec![], vec![]] {
+                let out = self.frame(events);
+                painter.set_textures(&out.textures_delta);
+            }
+        }
+        fn press(&self, pos: Pos2, pressed: bool) -> Vec<Event> {
+            vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]
         }
         fn key(&mut self, key: Key) {
             let modifiers = Modifiers { ctrl: true, command: true, ..Default::default() };
@@ -1528,6 +1579,45 @@ mod tests {
                 r.frame(vec![]);
             }
         }
+    }
+
+    /// The window may be see-through, the picture never.
+    #[test]
+    fn every_theme_keeps_the_picture_solid() {
+        use crate::soft::{Canvas, Painter, SOLID};
+        let mut r = Robot::new();
+        let (w, h) = (1400usize, 900usize);
+        let mut painter = Painter::default();
+        // the letters and the photo were handed out in the first frames
+        r.ctx.set_fonts(egui::FontDefinitions::default());
+        let photo = RgbaImage::from_fn(300, 200, |x, _| image::Rgba([200, 40, 90, if x < 150 { 255 } else { 0 }]));
+        r.app.original = Some(to_texture(&r.ctx, "original", &photo));
+        for &t in Theme::ALL {
+            r.click_text_into("Theme", &mut painter);
+            r.click_text_into(t.name(), &mut painter);
+            assert_eq!(r.app.theme, t);
+            let out = r.frame(vec![Event::PointerGone]);
+            painter.set_textures(&out.textures_delta);
+            let see_through = t.shade().backdrop != crate::backdrop::Backdrop::Solid;
+            let mut px = vec![0x1234_5678u32; w * h];
+            let empty = if see_through { 0 } else { SOLID };
+            painter.paint(&r.ctx, out.shapes, 1.0, true, &mut Canvas { px: &mut px, w, h, empty });
+            let alpha = |x: usize, y: usize| px[y * w + x] >> 24;
+            for x in (440..1370).step_by(30) {
+                assert_eq!(alpha(x, 450), 255, "{t:?}: the picture is see-through at {x}");
+            }
+            let thin = px.iter().filter(|&&p| p >> 24 < 255).count();
+            assert_eq!(thin > w * h / 5, see_through, "{t:?}: {thin} see-through pixels");
+        }
+    }
+
+    #[test]
+    fn top_bar_fits_the_smallest_window() {
+        let mut r = Robot::new();
+        r.width = 980.0;
+        r.frame(vec![]);
+        let (left, right) = (r.text("Surprise me"), r.text("Theme"));
+        assert!(right.x - left.x > 60.0, "{left:?} {right:?}");
     }
 
     #[test]

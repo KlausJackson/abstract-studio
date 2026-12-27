@@ -24,6 +24,7 @@ mod theme;
 mod tone;
 mod util;
 mod window;
+mod backdrop;
 
 use settings::*;
 use std::path::Path;

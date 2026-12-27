@@ -1,5 +1,7 @@
 # Abstract Studio
 
+A better GUI version of my old project Photomosaic.
+
 Turns photos into art: paint, drawing, comic, craft, glitch and geometric looks. Rust + egui, plain algorithms, no AI model.
 
 ## Run
@@ -82,6 +84,12 @@ This PC has no Visual Studio C++ tools, so the project uses the GNU Rust toolcha
 Rust's bundled linker (`.cargo/config.toml`). With Visual Studio installed you can delete both files.
 
 The program icon is `assets/icon.ico`; `build.rs` says how to change it.
+
+## Themes
+
+**Theme** at the top right: System (dark or light, like Windows), Dark, Light, Transparent (blurred glass) and Mica
+(Windows 11). Only the window around it can be see-through; the picture is always solid. The colours are in
+`src/theme.rs`, the window effects in `src/backdrop.rs`.
 
 ## Staying light
 

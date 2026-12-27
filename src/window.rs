@@ -1,7 +1,8 @@
 //! The window: passes input to egui and puts the picture from soft.rs on screen. It sleeps until something
 //! happens, so an idle app uses no CPU at all.
 
-use crate::soft::{Canvas, Painter};
+use crate::backdrop::{self, Backdrop};
+use crate::soft::{Canvas, Painter, SOLID};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,12 +26,22 @@ pub struct Options {
     pub icon: Option<(Vec<u8>, u32, u32)>,
 }
 
+/// What the user interface wants from the window, returned with every picture.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shade {
+    pub backdrop: Backdrop,
+    /// Title bar; None = like the system.
+    pub dark: Option<bool>,
+}
+
 struct Open {
     window: Arc<Window>,
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
     input: egui_winit::State,
     /// Size of the pixels in `surface`; 0 = nothing drawn yet.
     size: (u32, u32),
+    /// What the window has now: the wish, and whether that came out dark.
+    shade: Option<(Shade, bool)>,
 }
 
 struct Shell<U> {
@@ -45,7 +56,7 @@ struct Shell<U> {
 }
 
 /// Opens the window and runs until it is closed.
-pub fn run<U: FnMut(&egui::Context)>(opts: Options, make: impl FnOnce(&egui::Context) -> U) -> Result<(), String> {
+pub fn run<U: FnMut(&egui::Context) -> Shade>(opts: Options, make: impl FnOnce(&egui::Context) -> U) -> Result<(), String> {
     let events = EventLoop::<Wake>::with_user_event().build().map_err(|e| e.to_string())?;
     let ctx = egui::Context::default();
     let proxy = std::sync::Mutex::new(events.create_proxy());
@@ -61,7 +72,30 @@ pub fn run<U: FnMut(&egui::Context)>(opts: Options, make: impl FnOnce(&egui::Con
     shell.error.map_or(Ok(()), Err)
 }
 
-impl<U: FnMut(&egui::Context)> Shell<U> {
+impl Open {
+    /// Give the window its backdrop and title bar. True if something changed.
+    fn restyle(&mut self, want: Shade) -> bool {
+        if self.shade.is_none_or(|(old, _)| old.dark != want.dark) {
+            self.window.set_theme(want.dark.map(|d| if d { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
+        }
+        let system = self.window.theme();
+        if want.dark.is_none() {
+            self.input.egui_input_mut().system_theme = system.map(|t| match t {
+                winit::window::Theme::Dark => egui::Theme::Dark,
+                winit::window::Theme::Light => egui::Theme::Light,
+            });
+        }
+        let new = Some((want, want.dark.unwrap_or(system != Some(winit::window::Theme::Light))));
+        let changed = self.shade != new;
+        if changed {
+            self.shade = new;
+            backdrop::set(&self.window, want.backdrop, new.unwrap().1);
+        }
+        changed
+    }
+}
+
+impl<U: FnMut(&egui::Context) -> Shade> Shell<U> {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Open, String> {
         let o = &mut self.opts;
         let icon = o.icon.take().and_then(|(px, w, h)| winit::window::Icon::from_rgba(px, w, h).ok());
@@ -92,7 +126,7 @@ impl<U: FnMut(&egui::Context)> Shell<U> {
             window.theme(),
             Some(4096),
         );
-        Ok(Open { window, surface, input, size: (0, 0) })
+        Ok(Open { window, surface, input, size: (0, 0), shade: None })
     }
 
     /// One picture. `full`: also what did not change, because the system lost it.
@@ -105,10 +139,15 @@ impl<U: FnMut(&egui::Context)> Shell<U> {
             return; // minimised: the next size change brings it back
         };
         let input = o.input.take_egui_input(&o.window);
-        let out = self.ctx.run(input, |ctx| (self.ui)(ctx));
+        let mut want = Shade { backdrop: Backdrop::Solid, dark: None };
+        let out = self.ctx.run(input, |ctx| want = (self.ui)(ctx));
+        let restyled = o.restyle(want);
         o.input.handle_platform_output(&o.window, out.platform_output);
         if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT) {
             self.next = Instant::now().checked_add(v.repaint_delay);
+        }
+        if restyled {
+            self.next = Some(Instant::now()); // "like the system" is only known from now on
         }
         self.painter.set_textures(&out.textures_delta);
         let fresh = o.size != (size.width, size.height);
@@ -117,8 +156,9 @@ impl<U: FnMut(&egui::Context)> Shell<U> {
         }
         let first = o.size == (0, 0);
         if let Ok(mut buf) = o.surface.buffer_mut() {
-            let full = full || fresh || buf.age() != 1;
-            let mut to = Canvas { px: &mut buf, w: size.width as usize, h: size.height as usize };
+            let full = full || fresh || restyled || buf.age() != 1;
+            let empty = if want.backdrop == Backdrop::Solid { SOLID } else { 0 };
+            let mut to = Canvas { px: &mut buf, w: size.width as usize, h: size.height as usize, empty };
             let changed = self.painter.paint(&self.ctx, out.shapes, out.pixels_per_point, full, &mut to);
             let changed: Vec<softbuffer::Rect> = changed
                 .iter()
@@ -134,6 +174,9 @@ impl<U: FnMut(&egui::Context)> Shell<U> {
         self.painter.free_textures(&out.textures_delta);
         if first {
             o.window.set_visible(true);
+            if let Some((s, dark)) = o.shade {
+                backdrop::set(&o.window, s.backdrop, dark); // tools that restyle windows do so when they appear
+            }
         }
     }
 
@@ -155,7 +198,7 @@ impl<U: FnMut(&egui::Context)> Shell<U> {
     }
 }
 
-impl<U: FnMut(&egui::Context)> ApplicationHandler<Wake> for Shell<U> {
+impl<U: FnMut(&egui::Context) -> Shade> ApplicationHandler<Wake> for Shell<U> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.open.is_none() {
             match self.create(el) {
@@ -180,8 +223,9 @@ impl<U: FnMut(&egui::Context)> ApplicationHandler<Wake> for Shell<U> {
             WindowEvent::CloseRequested => el.exit(),
             // the system asks for the contents again
             WindowEvent::RedrawRequested => self.frame(true),
-            // at once, or the window shows gaps while it is being resized
-            WindowEvent::Resized(_) => self.frame(false),
+            // at once, or the window shows gaps while it is being resized; and all of it, because the old
+            // picture is lost when the window was minimised
+            WindowEvent::Resized(_) => self.frame(true),
             // Windows keeps no picture of parts that were outside the screen, and doesn't ask for them
             WindowEvent::Moved(_) | WindowEvent::Focused(_) => {
                 self.show_again();

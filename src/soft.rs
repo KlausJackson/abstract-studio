@@ -58,10 +58,10 @@ fn fade(c: u32, k: u32) -> u32 {
     lerp(0, c, k + (k >> 7))
 }
 
-/// Window pixels are 0x00RRGGBB.
+/// Window pixels are 0xAARRGGBB, premultiplied.
 #[inline(always)]
 fn swap(c: u32) -> u32 {
-    (c & 0xff00) | (c >> 16 & 0xff) | (c & 0xff) << 16
+    (c & 0xff00_ff00) | (c >> 16 & 0xff) | (c & 0xff) << 16
 }
 
 #[inline(always)]
@@ -74,8 +74,9 @@ fn over(dst: &mut u32, src: u32) {
         let s = swap(src);
         let cut = |v: u32| (v | ((v >> 8 & 0x0001_0001) * 255)) & 0x00ff_00ff; // stop at 255
         let rb = cut(((*dst & 0x00ff_00ff) * k >> 8 & 0x00ff_00ff) + (s & 0x00ff_00ff));
-        let g = cut(((*dst >> 8 & 0xff) * k >> 8) + (s >> 8 & 0xff));
-        *dst = rb | g << 8;
+        // alpha is rounded up: what is drawn on something solid stays solid
+        let ag = cut((((*dst >> 8 & 0x00ff_00ff) * k + 0x00ff_0000) >> 8 & 0x00ff_00ff) + (s >> 8 & 0x00ff_00ff));
+        *dst = rb | ag << 8;
     }
 }
 
@@ -123,7 +124,11 @@ pub struct Canvas<'a> {
     pub px: &'a mut [u32],
     pub w: usize,
     pub h: usize,
+    /// What is there before anything is drawn: SOLID, or 0 for a see-through window.
+    pub empty: u32,
 }
+
+pub const SOLID: u32 = 0xff00_0000;
 
 #[derive(Default)]
 pub struct Painter {
@@ -192,7 +197,7 @@ impl Painter {
         let parts = ctx.tessellate(needed, ppp);
         for a in &areas {
             for y in a.t..a.b {
-                to.px[y as usize * to.w..][a.l as usize..a.r as usize].fill(0);
+                to.px[y as usize * to.w..][a.l as usize..a.r as usize].fill(to.empty);
             }
             for p in &parts {
                 let clip = Area::new(p.clip_rect, ppp).and(*a);
@@ -291,7 +296,16 @@ fn draw_mesh(m: &Mesh, t: &Texture, ppp: f32, clip: Area, to: &mut Canvas<'_>) {
     }
 }
 
-fn draw_rect(a: Vertex, d: Vertex, t: &Texture, ppp: f32, clip: Area, to: &mut Canvas<'_>) {
+fn draw_rect(mut a: Vertex, mut d: Vertex, t: &Texture, ppp: f32, clip: Area, to: &mut Canvas<'_>) {
+    // egui may start at any corner
+    if a.pos.x > d.pos.x {
+        std::mem::swap(&mut a.pos.x, &mut d.pos.x);
+        std::mem::swap(&mut a.uv.x, &mut d.uv.x);
+    }
+    if a.pos.y > d.pos.y {
+        std::mem::swap(&mut a.pos.y, &mut d.pos.y);
+        std::mem::swap(&mut a.uv.y, &mut d.uv.y);
+    }
     let (x0, y0, x1, y1) = (a.pos.x * ppp, a.pos.y * ppp, d.pos.x * ppp, d.pos.y * ppp);
     if !(x1 > x0 && y1 > y0) {
         return;
@@ -437,26 +451,53 @@ mod tests {
             let out = scene(&ctx, hover, extra, n as f64);
             part.set_textures(&out.textures_delta);
             full.set_textures(&out.textures_delta);
-            let d = part.paint(&ctx, out.shapes.clone(), 1.0, n == 0, &mut Canvas { px: &mut a, w, h });
-            full.paint(&ctx, out.shapes, 1.0, true, &mut Canvas { px: &mut b, w, h });
+            let d = part.paint(&ctx, out.shapes.clone(), 1.0, n == 0, &mut Canvas { px: &mut a, w, h, empty: SOLID });
+            full.paint(&ctx, out.shapes, 1.0, true, &mut Canvas { px: &mut b, w, h, empty: SOLID });
             assert!(a == b, "step {n} differs");
             small += d.iter().map(|a| a.size()).sum::<i64>();
         }
         assert!(small < 10 * (w * h) as i64, "too much was redrawn: {small}");
         assert!(a.iter().any(|&p| p & 255 > 100), "no text");
+        assert!(a.iter().all(|&p| p >> 24 == 255), "a solid window has a see-through pixel");
+    }
+
+    #[test]
+    fn plain_rectangles_are_filled() {
+        let ctx = egui::Context::default();
+        let mut p = Painter::default();
+        for (round, c) in [(0.0, 27), (6.0, 27), (0.0, 250)] {
+            let mut px = vec![0u32; 100 * 100];
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 60.0));
+            let out = ctx.run(Default::default(), |ctx| {
+                ctx.debug_painter().rect_filled(r, round, Color32::from_gray(c));
+            });
+            p.set_textures(&out.textures_delta);
+            p.paint(&ctx, out.shapes, 1.0, true, &mut Canvas { px: &mut px, w: 100, h: 100, empty: 0 });
+            let want = SOLID | c as u32 * 0x0001_0101;
+            let inside = px.iter().filter(|&&v| v == want).count();
+            assert!((4600..=4800).contains(&inside), "corner {round}, grey {c}: {inside} pixels");
+        }
     }
 
     #[test]
     fn colours_mix_exactly() {
-        let mut d = 0x00102030;
+        let mut d = 0xff102030;
         over(&mut d, 0);
-        assert_eq!(d, 0x00102030);
+        assert_eq!(d, 0xff102030);
         over(&mut d, 0xff_30_20_10); // opaque b g r
-        assert_eq!(d, 0x00102030);
+        assert_eq!(d, 0xff102030);
         assert_eq!(mul(0xff804020, u32::MAX), 0xff804020);
         assert_eq!(fade(0xff804020, 255), 0xff804020);
         assert_eq!(lerp(0x11223344, 0x55667788, 0), 0x11223344);
         over(&mut d, 0x00ffffff); // light only: stops at white
-        assert_eq!(d, 0x00ffffff);
+        assert_eq!(d, 0xffffffff);
+        for a in 0..=255u32 {
+            let mut solid = SOLID;
+            over(&mut solid, a * 0x0101_0101);
+            assert_eq!(solid >> 24, 255, "alpha {a}");
+            let mut glass = 0;
+            over(&mut glass, a * 0x0101_0101);
+            assert_eq!(glass, a * 0x0101_0101);
+        }
     }
 }
