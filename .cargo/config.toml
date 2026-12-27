@@ -1,0 +1,5 @@
+# No Visual Studio C++ tools on this PC: build with Rust's GNU toolchain and its own bundled
+# MinGW linker (an old Dev-C++ gcc 4.9 earlier on PATH is too old to link modern Rust).
+[target.x86_64-pc-windows-gnu]
+# x86-64-v2: any PC since about 2009. Without it, rounding a number is a slow function call.
+rustflags = ["-C", "link-self-contained=yes", "-C", "target-cpu=x86-64-v2"]
