@@ -2,7 +2,41 @@
 
 A better GUI version of my old project Photomosaic.
 
-Turns photos into art: paint, drawing, comic, craft, glitch and geometric looks. Rust + egui, plain algorithms, no AI model.
+Turns photos into art using only math: paint, drawing, comic, craft, glitch and geometric looks. Rust + egui, plain algorithms, no AI model.
+
+## Previews
+
+The photo comes first in each set. The rest are looks with another palette, or two looks mixed.
+
+### Photo 1
+
+| Photo | Manga + Pop art | Impressionism, Sunset |
+|:---:|:---:|:---:|
+| ![Photo](assets/previews/photo1.jpg) | ![Manga + Pop art](assets/previews/manga-popart.jpg) | ![Impressionism, Sunset](assets/previews/impressionism-sunset.jpg) |
+| **Swirl, Neon** | **Palette knife, Gold & Ink** | **Watercolour, Sunset** |
+| ![Swirl, Neon](assets/previews/swirl-neon.jpg) | ![Palette knife, Gold & Ink](assets/previews/knife-gold.jpg) | ![Watercolour, Sunset](assets/previews/watercolour-sunset.jpg) |
+| **Embroidery, Pastel** | **Stained glass, Vaporwave** | **Ink stippling / Painted shapes** |
+| ![Embroidery, Pastel](assets/previews/embroidery-pastel.jpg) | ![Stained glass, Vaporwave](assets/previews/stainedglass-vaporwave.jpg) | ![Ink stippling / Painted shapes](assets/previews/stippling-painted.jpg) |
+
+## Photo 2
+
+| Photo | Neon colours | Paper cut-out, Retro |
+|:---:|:---:|:---:|
+| ![Photo](assets/previews/photo2.jpg) | ![Neon colours](assets/previews/fissh7.png) | ![Paper cut-out, Retro](assets/previews/papercut-retro.jpg) |
+| **Engraving, red ink** | **Flow lines + Neon stippling** | **Kaleidoscope, Vaporwave** |
+| ![Engraving, red ink](assets/previews/engraving-red.jpg) | ![Flow lines + Neon stippling](assets/previews/flowlines-neon.jpg) | ![Kaleidoscope, Vaporwave](assets/previews/kaleidoscope-vaporwave.jpg) |
+| **Blueprint** | **Painted shapes, Fire** | **Pencil / Pop art** |
+| ![Blueprint](assets/previews/blueprint.jpg) | ![Painted shapes, Fire](assets/previews/painted-fire.jpg) | ![Pencil / Pop art](assets/previews/pencil-popart.jpg) |
+
+Recommended settings for a detailed photo: *Detail* 1, *Smallest shape* 3, *Largest shape* 10, *Feature boost* 1,
+*Outline* 0. Then change the palette or add a second look:
+
+```powershell
+abstract-studio render in.jpg out.png look=painted palette=Neon colors=remix swirl=0.6 detail=1 min_size=3 max_size=10 feature_boost=1 outline=0
+abstract-studio render in.jpg out.png look=manga mix=popart mix_blend=color mix_amount=1
+```
+
+If bits of the backdrop stay in the picture, raise the backdrop tolerance (`bg_tolerance=56` for the second fish).
 
 ## Run
 
